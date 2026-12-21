@@ -2,9 +2,9 @@ name: 주말나들이 빌드 (비공개 저장소 코드 사용)
 
 # 코드·서명 키·비밀번호는 비공개 저장소 tlsgusdlf33/B1 에만 있다. 이 파일에는 비밀 값을 적지 않는다.
 # Secrets: B1_TOKEN (fine-grained PAT, tlsgusdlf33/B1 만, Contents 읽기/쓰기)
-# 주간 점검 날짜: 2026-12-17
+# 주간 점검 날짜: 2026-12-22
 on:
-  # 매일 17:00 KST(08:00 UTC): 비공개 저장소 docs/queue/<오늘>.patch 가 있으면 반영·빌드·Play 강제 업데이트 (Claude 토큰 사용 없음)
+  # 매일 17:17 KST(08:17 UTC): 비공개 저장소 docs/queue/<오늘>.patch 가 있으면 반영·빌드·Play 강제 업데이트 (Claude 토큰 사용 없음)
   schedule:
     - cron: '17 8 * * *'
   workflow_dispatch:
@@ -121,7 +121,7 @@ jobs:
           echo "::add-mask::$T"
           export GH_TOKEN="$T"
           gh release create "dv$VC" "$GITHUB_WORKSPACE/jumalnadeuli-$VN-debug.apk" -R tlsgusdlf33/B1-apk -t "제작자용 $VN ($VC)" -n "" || echo "::warning::B1-apk 업로드 실패"
-          for t in $(gh release list -R tlsgusdlf33/B1-apk -L 50 --json tagName -q '.[].tagName' | sort -V | head -n -3); do gh release delete "$t" -R tlsgusdlf33/B1-apk -y --cleanup-tag; done || true
+          for t in $(gh release list -R tlsgusdlf33/B1-apk -L 50 --json tagName -q '.[].tagName' | grep '^dv' | sort -V | head -n -1 || true); do gh release delete "$t" -R tlsgusdlf33/B1-apk -y --cleanup-tag; done || true
       # 구글 플레이 자동 업데이트: 서비스 계정 키(이 공개 저장소 Secrets 의 PLAY_SA_JSON, 또는 비공개 저장소 android/signing/play-sa.json)로
       # 새 AAB 를 프로덕션에 바로 올림. 키가 없으면 건너뜀. 키 내용은 기록에 찍지 않음.
       - name: Find Play service account key
@@ -168,11 +168,11 @@ jobs:
           [ $bad -eq 0 ] && echo "공개 저장소 검사 통과"
           exit $bad
 
-      # 공개 빌드 기록: 이 워크플로의 이전 실행 기록을 지운다 (지금 실행 기록은 다음 빌드 때 지워짐)
+      # 공개 빌드 기록: 이 워크플로의 이전 실행 기록을 지운다 (지금 실행 기록 1개는 남고 다음 빌드 때 지워짐)
       - name: Delete older public run logs
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh api "repos/${{ github.repository }}/actions/workflows/jumalnadeuli-build.yml/runs" -q '.workflow_runs[] | select(.conclusion == "success" or .conclusion == "skipped") | .id' \
-            | grep -vx "${{ github.run_id }}" | while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$id" >/dev/null || true; done
+          gh api "repos/${{ github.repository }}/actions/workflows/jumalnadeuli-build.yml/runs?per_page=100" --paginate -q '.workflow_runs[] | select(.status == "completed") | .id' \
+            | grep -vx "${{ github.run_id }}" | while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$id" >/dev/null || true; done || true
