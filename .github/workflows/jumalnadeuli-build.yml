@@ -112,7 +112,7 @@ jobs:
             jumalnadeuli-${{ env.VN }}-debug.apk
             jumalnadeuli-${{ env.VN }}-vc${{ env.VC }}-release.aab
 
-      # 제작자용 APK 자동 업데이트: 비공개 저장소 A9-apk 에 dv<VC> 릴리스로 올림(앱이 읽어서 덮어 설치). 토큰은 비공개 저장소 secrets.properties 의 APK_UPDATE_TOKEN
+      # 제작자용 APK 자동 업데이트: 비공개 저장소 B1-apk 에 dv<VC> 릴리스로 올림(앱이 읽어서 덮어 설치). 토큰은 비공개 저장소 secrets.properties 의 APK_UPDATE_TOKEN
       - name: Publish creator APK for self-update
         working-directory: app/android
         run: |
@@ -120,8 +120,8 @@ jobs:
           if [ -z "$T" ]; then echo "::warning::APK_UPDATE_TOKEN 없음: 제작자용 자동 업데이트 건너뜀"; exit 0; fi
           echo "::add-mask::$T"
           export GH_TOKEN="$T"
-          gh release create "dv$VC" "$GITHUB_WORKSPACE/jumalnadeuli-$VN-debug.apk" -R tlsgusdlf33/A9-apk -t "제작자용 $VN ($VC)" -n "" || echo "::warning::A9-apk 업로드 실패"
-          for t in $(gh release list -R tlsgusdlf33/A9-apk -L 50 --json tagName -q '.[].tagName' | sort -V | head -n -3); do gh release delete "$t" -R tlsgusdlf33/A9-apk -y --cleanup-tag; done || true
+          gh release create "dv$VC" "$GITHUB_WORKSPACE/jumalnadeuli-$VN-debug.apk" -R tlsgusdlf33/B1-apk -t "제작자용 $VN ($VC)" -n "" || echo "::warning::B1-apk 업로드 실패"
+          for t in $(gh release list -R tlsgusdlf33/B1-apk -L 50 --json tagName -q '.[].tagName' | sort -V | head -n -3); do gh release delete "$t" -R tlsgusdlf33/B1-apk -y --cleanup-tag; done || true
       # 구글 플레이 자동 업데이트: 서비스 계정 키(이 공개 저장소 Secrets 의 PLAY_SA_JSON, 또는 비공개 저장소 android/signing/play-sa.json)로
       # 새 AAB 를 프로덕션에 바로 올림. 키가 없으면 건너뜀. 키 내용은 기록에 찍지 않음.
       - name: Find Play service account key
