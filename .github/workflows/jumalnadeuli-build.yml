@@ -1,0 +1,178 @@
+name: 주말나들이 빌드 (비공개 저장소 코드 사용)
+
+# 코드·서명 키·비밀번호는 비공개 저장소 tlsgusdlf33/B1 에만 있다. 이 파일에는 비밀 값을 적지 않는다.
+# Secrets: B1_TOKEN (fine-grained PAT, tlsgusdlf33/B1 만, Contents 읽기/쓰기)
+# 주간 점검 날짜: 2026-12-17
+on:
+  # 매일 17:00 KST(08:00 UTC): 비공개 저장소 docs/queue/<오늘>.patch 가 있으면 반영·빌드·Play 강제 업데이트 (Claude 토큰 사용 없음)
+  schedule:
+    - cron: '17 8 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: B1 브랜치
+        default: main
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  queue:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.q.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tlsgusdlf33/B1
+          ref: ${{ inputs.ref || 'main' }}
+          token: ${{ secrets.B1_TOKEN }}
+          path: app
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Apply queued changes due by today
+        id: q
+        working-directory: app
+        env:
+          T: ${{ secrets.B1_TOKEN }}
+          EV: ${{ github.event_name }}
+          BR: ${{ inputs.ref || 'main' }}
+        run: |
+          # 예약 실행이 늦게 돌아 날짜가 넘어가도 빠지지 않게: 오늘까지의 패치를 날짜 순으로 모두 반영
+          D=$(TZ=Asia/Seoul date +%F); L=$(ls docs/queue/*.patch 2>/dev/null | sort | awk -F/ -v d="$D" '{f=$NF; sub(/\.patch$/,"",f); if (f<=d) print}')
+          if [ -z "$L" ]; then [ "$EV" = schedule ] && G=0 || G=1; echo "예약 변경 없음(go=$G)"; echo "go=$G" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "::add-mask::$T"
+          git config user.name "jn-bot"; git config user.email "jn-bot@users.noreply.github.com"
+          mkdir -p docs/queue/done
+          for P in $L; do git am --3way "$P"; done
+          git mv $L docs/queue/done/
+          perl -pi -e 's/versionCode (\d+)/"versionCode ".($1+1)/e; s/versionName "(\d+)\.(\d+)\.(\d+)"/"versionName \"$1.$2.".($3+1)."\""/e' android/app/build.gradle
+          git commit -qam "자동 반영 $D (예약 변경 + 버전 올림)"
+          git push -q "https://x-access-token:$T@github.com/tlsgusdlf33/B1.git" "HEAD:$BR"
+          echo "go=1" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: queue
+    if: needs.queue.outputs.go == '1'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: tlsgusdlf33/B1
+          ref: ${{ inputs.ref || 'main' }}
+          token: ${{ secrets.B1_TOKEN }}
+          path: app
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Signing and keys (from private repo files, masked)
+        working-directory: app/android
+        run: |
+          . signing/signing.env; echo "::add-mask::$UPLOAD_PASS"
+          printf 'storeFile=signing/upload.jks\nstorePassword=%s\nkeyAlias=upload\nkeyPassword=%s\n' "$UPLOAD_PASS" "$UPLOAD_PASS" > keystore.properties
+          [ -f signing/secrets.properties ] && cp signing/secrets.properties secrets.properties || true
+          echo "sdk.dir=$ANDROID_HOME" > local.properties
+
+      - name: Google Maven Central mirror (Maven Central often answers 429)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          printf '%s\n' 'settingsEvaluated { s -> def m = "https://maven-central.storage-download.googleapis.com/maven2/"; s.pluginManagement.repositories.maven { url m }; s.dependencyResolutionManagement.repositories.maven { url m } }' > ~/.gradle/init.d/jn-mirror.gradle
+
+      - name: Test and build
+        working-directory: app
+        run: |
+          node --test android/test/*.cjs
+          (cd android && ./gradlew assembleDebug bundleRelease --no-daemon -q)
+          VC=$(grep -m1 -oE 'versionCode [0-9]+' android/app/build.gradle | cut -d' ' -f2)
+          VN=$(grep -m1 -oE 'versionName "[^"]+"' android/app/build.gradle | cut -d'"' -f2)
+          echo "VC=$VC" >> "$GITHUB_ENV"; echo "VN=$VN" >> "$GITHUB_ENV"
+          cp android/app/build/outputs/apk/debug/app-debug.apk ../jumalnadeuli-$VN-debug.apk
+          cp android/app/build/outputs/bundle/release/app-release.aab ../jumalnadeuli-$VN-vc$VC-release.aab
+          rm -f android/keystore.properties android/secrets.properties
+
+      - name: Check that the AAB uses the upload key
+        run: |
+          EXPECTED=$(. app/android/signing/signing.env; keytool -list -keystore app/android/signing/upload.jks -storepass "$UPLOAD_PASS" | grep -i 'SHA-256' | sed 's/.*: //')
+          ACTUAL=$(keytool -printcert -jarfile jumalnadeuli-$VN-vc$VC-release.aab | grep 'SHA256' | head -1 | sed 's/.*SHA256: //')
+          test "$EXPECTED" = "$ACTUAL"
+
+      - name: Publish to private repo release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: jn-${{ env.VC }}-${{ github.run_number }}
+          name: "주말나들이 ${{ env.VN }} (versionCode ${{ env.VC }})"
+          repository: tlsgusdlf33/B1
+          token: ${{ secrets.B1_TOKEN }}
+          files: |
+            jumalnadeuli-${{ env.VN }}-debug.apk
+            jumalnadeuli-${{ env.VN }}-vc${{ env.VC }}-release.aab
+
+      # 제작자용 APK 자동 업데이트: 비공개 저장소 A9-apk 에 dv<VC> 릴리스로 올림(앱이 읽어서 덮어 설치). 토큰은 비공개 저장소 secrets.properties 의 APK_UPDATE_TOKEN
+      - name: Publish creator APK for self-update
+        working-directory: app/android
+        run: |
+          T=$(grep -m1 -E '^APK_UPDATE_TOKEN=' signing/secrets.properties 2>/dev/null | cut -d= -f2- | tr -d '[:space:]')
+          if [ -z "$T" ]; then echo "::warning::APK_UPDATE_TOKEN 없음: 제작자용 자동 업데이트 건너뜀"; exit 0; fi
+          echo "::add-mask::$T"
+          export GH_TOKEN="$T"
+          gh release create "dv$VC" "$GITHUB_WORKSPACE/jumalnadeuli-$VN-debug.apk" -R tlsgusdlf33/A9-apk -t "제작자용 $VN ($VC)" -n "" || echo "::warning::A9-apk 업로드 실패"
+          for t in $(gh release list -R tlsgusdlf33/A9-apk -L 50 --json tagName -q '.[].tagName' | sort -V | head -n -3); do gh release delete "$t" -R tlsgusdlf33/A9-apk -y --cleanup-tag; done || true
+      # 구글 플레이 자동 업데이트: 서비스 계정 키(이 공개 저장소 Secrets 의 PLAY_SA_JSON, 또는 비공개 저장소 android/signing/play-sa.json)로
+      # 새 AAB 를 프로덕션에 바로 올림. 키가 없으면 건너뜀. 키 내용은 기록에 찍지 않음.
+      - name: Find Play service account key
+        id: play
+        env:
+          SA: ${{ secrets.PLAY_SA_JSON }}
+        run: |
+          f="$RUNNER_TEMP/play-sa.json"
+          if [ -n "$SA" ]; then printf '%s' "$SA" > "$f"; elif [ -f app/android/signing/jumalnadeuli-play.json ]; then cp app/android/signing/jumalnadeuli-play.json "$f"; elif [ -f app/android/signing/play.json ]; then cp app/android/signing/play.json "$f"; elif [ -f app/android/signing/play-sa.json ]; then cp app/android/signing/play-sa.json "$f"; fi
+          if [ -s "$f" ]; then echo "file=$f" >> "$GITHUB_OUTPUT"; echo "플레이 키 있음: 자동 업로드"; else echo "::warning::플레이 키 없음: 자동 업로드 건너뜀"; fi
+      - name: Upload to Google Play (production)
+        if: steps.play.outputs.file != ''
+        uses: r0adkll/upload-google-play@v1.1.3
+        with:
+          serviceAccountJson: ${{ steps.play.outputs.file }}
+          packageName: com.jumalnadeuli.app
+          releaseFiles: jumalnadeuli-${{ env.VN }}-vc${{ env.VC }}-release.aab
+          track: production
+          status: completed
+          inAppUpdatePriority: 5
+      - name: Remove Play key file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/play-sa.json"
+      - name: Delete older releases of this app (jn-* only)
+        env:
+          GH_TOKEN: ${{ secrets.B1_TOKEN }}
+        run: |
+          gh api repos/tlsgusdlf33/B1/releases --paginate -q '.[].tag_name' | grep '^jn-' | grep -vx "jn-${{ env.VC }}-${{ github.run_number }}" \
+            | while read -r t; do gh release delete "$t" -R tlsgusdlf33/B1 --yes --cleanup-tag; done
+
+      - name: Public repo safety check
+        uses: actions/checkout@v4
+        with:
+          path: pubcheck
+          persist-credentials: false
+      - name: Scan public repo
+        working-directory: pubcheck
+        run: |
+          bad=0
+          f=$(git ls-files | grep -E -i '\.(keystore|jks|p12|pem|key)$|signing\.env$|play-sa\.json$|play\.json$|secrets\.properties$|keystore\.properties$|^android/|jumalnadeuli-.*\.(apk|aab)$' || true)
+          if [ -n "$f" ]; then echo "::error::보안/앱 코드 파일 발견:"; echo "$f"; bad=1; fi
+          c=$(git grep -l -I -E 'storePassword=|keyPassword=|UPLOAD_PASS=|github_pat_|ghp_[A-Za-z0-9]{20}|BEGIN (RSA |EC )?PRIVATE KEY|NadeuliPlanner|NadeuliNative' -- . ':!.github/workflows/jumalnadeuli-build.yml' || true)
+          if [ -n "$c" ]; then echo "::error::비밀 값/앱 코드 의심 내용 발견:"; echo "$c"; bad=1; fi
+          [ $bad -eq 0 ] && echo "공개 저장소 검사 통과"
+          exit $bad
+
+      # 공개 빌드 기록: 이 워크플로의 이전 실행 기록을 지운다 (지금 실행 기록은 다음 빌드 때 지워짐)
+      - name: Delete older public run logs
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/workflows/jumalnadeuli-build.yml/runs" -q '.workflow_runs[] | select(.conclusion == "success" or .conclusion == "skipped") | .id' \
+            | grep -vx "${{ github.run_id }}" | while read -r id; do gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$id" >/dev/null || true; done
