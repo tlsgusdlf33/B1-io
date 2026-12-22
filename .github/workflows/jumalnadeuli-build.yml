@@ -2,7 +2,8 @@ name: 주말나들이 빌드 (비공개 저장소 코드 사용)
 
 # 코드·서명 키·비밀번호는 비공개 저장소 tlsgusdlf33/B1 에만 있다. 이 파일에는 비밀 값을 적지 않는다.
 # Secrets: B1_TOKEN (fine-grained PAT, tlsgusdlf33/B1 만, Contents 읽기/쓰기)
-# 주간 점검 날짜: 2026-12-22
+# 주간 점검 날짜: 2026-12-23
+# 2026-12-23부터 제작자용(debug) 빌드 중단, 배포용(release AAB)만 빌드한다. B1-apk 저장소·기존 릴리스와 소스의 debug 변형 코드는 삭제하지 않는다.
 on:
   # 매일 17:17 KST(08:17 UTC): 비공개 저장소 docs/queue/<오늘>.patch 가 있으면 반영·빌드·Play 강제 업데이트 (Claude 토큰 사용 없음)
   schedule:
@@ -87,11 +88,10 @@ jobs:
         working-directory: app
         run: |
           node --test android/test/*.cjs
-          (cd android && ./gradlew assembleDebug bundleRelease --no-daemon -q)
+          (cd android && ./gradlew bundleRelease --no-daemon -q)
           VC=$(grep -m1 -oE 'versionCode [0-9]+' android/app/build.gradle | cut -d' ' -f2)
           VN=$(grep -m1 -oE 'versionName "[^"]+"' android/app/build.gradle | cut -d'"' -f2)
           echo "VC=$VC" >> "$GITHUB_ENV"; echo "VN=$VN" >> "$GITHUB_ENV"
-          cp android/app/build/outputs/apk/debug/app-debug.apk ../jumalnadeuli-$VN-debug.apk
           cp android/app/build/outputs/bundle/release/app-release.aab ../jumalnadeuli-$VN-vc$VC-release.aab
           rm -f android/keystore.properties android/secrets.properties
 
@@ -109,19 +109,8 @@ jobs:
           repository: tlsgusdlf33/B1
           token: ${{ secrets.B1_TOKEN }}
           files: |
-            jumalnadeuli-${{ env.VN }}-debug.apk
             jumalnadeuli-${{ env.VN }}-vc${{ env.VC }}-release.aab
 
-      # 제작자용 APK 자동 업데이트: 비공개 저장소 B1-apk 에 dv<VC> 릴리스로 올림(앱이 읽어서 덮어 설치). 토큰은 비공개 저장소 secrets.properties 의 APK_UPDATE_TOKEN
-      - name: Publish creator APK for self-update
-        working-directory: app/android
-        run: |
-          T=$(grep -m1 -E '^APK_UPDATE_TOKEN=' signing/secrets.properties 2>/dev/null | cut -d= -f2- | tr -d '[:space:]')
-          if [ -z "$T" ]; then echo "::warning::APK_UPDATE_TOKEN 없음: 제작자용 자동 업데이트 건너뜀"; exit 0; fi
-          echo "::add-mask::$T"
-          export GH_TOKEN="$T"
-          gh release create "dv$VC" "$GITHUB_WORKSPACE/jumalnadeuli-$VN-debug.apk" -R tlsgusdlf33/B1-apk -t "제작자용 $VN ($VC)" -n "" || echo "::warning::B1-apk 업로드 실패"
-          for t in $(gh release list -R tlsgusdlf33/B1-apk -L 50 --json tagName -q '.[].tagName' | grep '^dv' | sort -V | head -n -1 || true); do gh release delete "$t" -R tlsgusdlf33/B1-apk -y --cleanup-tag; done || true
       # 구글 플레이 자동 업데이트: 서비스 계정 키(이 공개 저장소 Secrets 의 PLAY_SA_JSON, 또는 비공개 저장소 android/signing/play-sa.json)로
       # 새 AAB 를 프로덕션에 바로 올림. 키가 없으면 건너뜀. 키 내용은 기록에 찍지 않음.
       - name: Find Play service account key
